@@ -1,0 +1,39 @@
+[package]
+name = "sabi"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ariadne = { version = "0.6.0", features = ["auto-color"] }
+bitflags = "2.13.2"
+chumsky = "0.14.2"
+fst = "0.4.7"
+imbl = "7.0.2"
+recursion = "0.5.4"
+unicode-script = "0.5.9"
+
+[build-dependencies]
+bitflags = "2.13.2"
+fst = "0.4.7"
+jmdict = { version = "2.0.0", default-features = false, features = [
+    # maybe another time
+    # "scope-archaic",
+    "scope-uncommon",
+    # jmdict requires at least one translations-* entry, but we don't need the translations
+    # -eng should have the highest coverage, so if it's using the entry to select which words are retrieved, use eng
+    "translations-eng"
+] }
+unicode-script = "0.5.9"
+
+# enable a small amount of optimization in the dev profile
+[profile.dev]
+opt-level = 1
+
+# enable a large amount of optimization in the dev profile for dependencies
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+# compile the entire crate as one unit, marginal improvements
+codegen-units = 1
+lto = "thin"
