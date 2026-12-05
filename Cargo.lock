@@ -469,9 +469,14 @@ dependencies = [
  "imbl",
  "jmdict",
  "recursion",
+ "sabi_numbers",
  "sabi_parser",
  "unicode-script",
 ]
+
+[[package]]
+name = "sabi_numbers"
+version = "0.1.0"
 
 [[package]]
 name = "sabi_parser"

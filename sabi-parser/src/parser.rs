@@ -462,6 +462,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
     let katakana_char = just('ー')
         .or(any().filter(|c: &char| c.script() == Script::Katakana))
         .ignored();
+    // TODO make this use sabi-numbers: match any string of tokens, and if parse fails: no digits present → reject, digits present → validate with error
     let number_kanji = one_of(NUMBER_KANJI).ignored();
 
     let variable_name = tok!(

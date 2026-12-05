@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = ["sabi-parser"]
+members = ["sabi-numbers", "sabi-parser"]
 
 [workspace.dependencies]
 chumsky = { version = "0.14.2", features = ["pratt"] }
@@ -12,6 +12,7 @@ fst = "0.4.7"
 recursion = "0.5.4"
 
 [dependencies]
+sabi_numbers = { path = "sabi-numbers" }
 sabi_parser = { path = "sabi-parser" }
 
 ariadne = { version = "0.6.0", features = ["auto-color"] }
