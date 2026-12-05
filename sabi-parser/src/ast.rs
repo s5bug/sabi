@@ -11,7 +11,7 @@ pub struct Sabi<'dict, 'src> {
 pub struct Def<'dict, 'src> {
     pub span: SimpleSpan,
     pub name: &'src str,
-    pub params: Vec<&'src str>,
+    pub params: Vec<Pattern<'src>>,
     pub body: SpannedExpr<'dict, 'src>,
 }
 
@@ -65,14 +65,24 @@ pub enum ExprF<'dict, 'src, Unboxed, Boxed = Unboxed> {
 
     Var(Name<'dict, 'src>),
     List(Vec<Unboxed>),
+    Range {
+        lower: Option<Boxed>,
+        upper: Boxed,
+        inclusive: bool,
+    },
     Cons(Boxed, Boxed),
     Lambda {
-        params: Vec<&'src str>,
+        params: Vec<Pattern<'src>>,
         body: Boxed,
     },
     Apply {
         callee: Boxed,
         args: Vec<Unboxed>,
+    },
+    Map {
+        targets: Vec<Unboxed>,
+        callee: Boxed,
+        extra_args: Vec<Unboxed>,
     },
     If {
         condition: Boxed,
@@ -85,7 +95,7 @@ pub enum ExprF<'dict, 'src, Unboxed, Boxed = Unboxed> {
         body: Boxed,
     },
     LetRec {
-        bindings: Vec<(&'src str, Unboxed)>,
+        bindings: Vec<(Pattern<'src>, Unboxed)>,
         body: Boxed,
     },
     Sequence(Boxed, Boxed),
@@ -103,6 +113,15 @@ impl<'dict, 'src, Unboxed> ExprF<'dict, 'src, Unboxed> {
             ExprF::Str(parts) => ExprF::Str(parts.into_iter().map(|sp| sp.map(&mut f)).collect()),
             ExprF::Var(v) => ExprF::Var(v),
             ExprF::List(va) => ExprF::List(va.into_iter().map(f).collect()),
+            ExprF::Range {
+                lower,
+                upper,
+                inclusive,
+            } => ExprF::Range {
+                lower: lower.map(&mut f),
+                upper: f(upper),
+                inclusive,
+            },
             ExprF::Cons(h, t) => ExprF::Cons(f(h), f(t)),
             ExprF::Lambda { params, body } => ExprF::Lambda {
                 params,
@@ -111,6 +130,15 @@ impl<'dict, 'src, Unboxed> ExprF<'dict, 'src, Unboxed> {
             ExprF::Apply { callee, args } => ExprF::Apply {
                 callee: f(callee),
                 args: args.into_iter().map(f).collect(),
+            },
+            ExprF::Map {
+                targets,
+                callee,
+                extra_args,
+            } => ExprF::Map {
+                targets: targets.into_iter().map(&mut f).collect(),
+                callee: f(callee),
+                extra_args: extra_args.into_iter().map(f).collect(),
             },
             ExprF::If {
                 condition,
@@ -144,6 +172,15 @@ impl<'dict, 'src, Unboxed> ExprF<'dict, 'src, Unboxed, Box<Unboxed>> {
             ExprF::Str(parts) => ExprF::Str(parts),
             ExprF::Var(v) => ExprF::Var(v),
             ExprF::List(va) => ExprF::List(va),
+            ExprF::Range {
+                lower,
+                upper,
+                inclusive,
+            } => ExprF::Range {
+                lower: lower.map(|l| *l),
+                upper: *upper,
+                inclusive,
+            },
             ExprF::Cons(h, t) => ExprF::Cons(*h, *t),
             ExprF::Lambda { params, body } => ExprF::Lambda {
                 params,
@@ -152,6 +189,15 @@ impl<'dict, 'src, Unboxed> ExprF<'dict, 'src, Unboxed, Box<Unboxed>> {
             ExprF::Apply { callee, args } => ExprF::Apply {
                 callee: *callee,
                 args,
+            },
+            ExprF::Map {
+                targets,
+                callee,
+                extra_args,
+            } => ExprF::Map {
+                targets,
+                callee: *callee,
+                extra_args,
             },
             ExprF::If {
                 condition,
@@ -183,6 +229,15 @@ impl<'dict, 'src, Unboxed> ExprF<'dict, 'src, Unboxed, Box<Unboxed>> {
             ExprF::Str(parts) => ExprF::Str(parts.iter().map(|p| p.borrow_clone()).collect()),
             ExprF::Var(v) => ExprF::Var(v.clone()),
             ExprF::List(va) => ExprF::List(va.iter().collect()),
+            ExprF::Range {
+                lower,
+                upper,
+                inclusive,
+            } => ExprF::Range {
+                lower: lower.as_deref(),
+                upper: upper.as_ref(),
+                inclusive: *inclusive,
+            },
             ExprF::Cons(h, t) => ExprF::Cons(h.as_ref(), t.as_ref()),
             ExprF::Lambda { params, body } => ExprF::Lambda {
                 params: params.clone(),
@@ -191,6 +246,15 @@ impl<'dict, 'src, Unboxed> ExprF<'dict, 'src, Unboxed, Box<Unboxed>> {
             ExprF::Apply { callee, args } => ExprF::Apply {
                 callee: callee.as_ref(),
                 args: args.iter().collect(),
+            },
+            ExprF::Map {
+                targets,
+                callee,
+                extra_args,
+            } => ExprF::Map {
+                targets: targets.iter().collect(),
+                callee: callee.as_ref(),
+                extra_args: extra_args.iter().collect(),
             },
             ExprF::If {
                 condition,
@@ -207,7 +271,7 @@ impl<'dict, 'src, Unboxed> ExprF<'dict, 'src, Unboxed, Box<Unboxed>> {
                 body: body.as_ref(),
             },
             ExprF::LetRec { bindings, body } => ExprF::LetRec {
-                bindings: bindings.iter().map(|(name, e)| (*name, e)).collect(),
+                bindings: bindings.iter().map(|(name, e)| (name.clone(), e)).collect(),
                 body: body.as_ref(),
             },
             ExprF::Sequence(a, b) => ExprF::Sequence(a.as_ref(), b.as_ref()),

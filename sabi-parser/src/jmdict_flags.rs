@@ -10,6 +10,13 @@ bitflags! {
         const ADJ_I_FINITE = 1 << 3; // 等しい
         const ADJ_I_TE = 1 << 4; // 等しくて
         const ADJ_I_CONNECTIVE = 1 << 5; // 等しく
+
+        const VERBS = Self::VERB_FINITE.bits() | Self::VERB_TE.bits() | Self::VERB_CONNECTIVE.bits();
+        const ADJS = Self::ADJ_I_FINITE.bits() | Self::ADJ_I_TE.bits() | Self::ADJ_I_CONNECTIVE.bits();
+
+        const FINITES = Self::VERB_FINITE.bits() | Self::ADJ_I_FINITE.bits();
+        const TES = Self::VERB_TE.bits() | Self::ADJ_I_TE.bits();
+        const CONNECTIVES = Self::VERB_CONNECTIVE.bits() | Self::ADJ_I_CONNECTIVE.bits();
     }
 }
 

@@ -3,14 +3,22 @@ name = "sabi"
 version = "0.1.0"
 edition = "2024"
 
-[dependencies]
-ariadne = { version = "0.6.0", features = ["auto-color"] }
-bitflags = "2.13.2"
-chumsky = "0.14.2"
+[workspace]
+members = ["sabi-parser"]
+
+[workspace.dependencies]
+chumsky = { version = "0.14.2", features = ["pratt"] }
 fst = "0.4.7"
-imbl = "7.0.2"
 recursion = "0.5.4"
-unicode-script = "0.5.9"
+
+[dependencies]
+sabi_parser = { path = "sabi-parser" }
+
+ariadne = { version = "0.6.0", features = ["auto-color"] }
+chumsky = { workspace = true }
+fst = { workspace = true }
+imbl = "7.0.2"
+recursion = { workspace = true }
 
 [build-dependencies]
 bitflags = "2.13.2"

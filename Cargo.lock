@@ -469,6 +469,18 @@ dependencies = [
  "imbl",
  "jmdict",
  "recursion",
+ "sabi_parser",
+ "unicode-script",
+]
+
+[[package]]
+name = "sabi_parser"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "chumsky",
+ "fst",
+ "recursion",
  "unicode-script",
 ]
 

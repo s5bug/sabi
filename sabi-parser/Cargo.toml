@@ -1,0 +1,11 @@
+[package]
+name = "sabi_parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bitflags = "2.13.2"
+chumsky = { workspace = true }
+fst = { workspace = true }
+recursion = { workspace = true }
+unicode-script = "0.5.9"

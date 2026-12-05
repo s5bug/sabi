@@ -1,4 +1,4 @@
-#[path = "src/jmdict_flags.rs"]
+#[path = "sabi-parser/src/jmdict_flags.rs"]
 mod jmdict_flags;
 
 use std::cmp::Ordering;
