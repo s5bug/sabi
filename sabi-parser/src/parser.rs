@@ -567,6 +567,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                 .delimited_by(just(open), just(close))
         };
         let string = choice((mk_string('「', '」'), mk_string('『', '』')))
+            .then_ignore(trivia.clone())
             .map_with(|parts, e| SpannedExpr::new(e.span(), ExprF::Str(parts)));
 
         let atom = choice((
@@ -621,9 +622,9 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             .clone()
             .ignore_then(param_list.clone())
             .then_ignore(de.clone())
+            .then_ignore(comma.clone().or_not())
             .then(expr_final_form.clone())
-            .map_with(|(params, (_, body)), e| {
-                let form = ClauseForm::NOMINAL;
+            .map_with(|(params, (form, body)), e| {
                 let expr = ExprF::Lambda {
                     params,
                     body: Box::new(body),
@@ -660,7 +661,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
         ));
 
         // TODO validate the base verb form to make sure the followup is only present against _TE
-        let verb = base_verb.then(verb_followup.or_not()).validate(
+        let verb = base_verb.then(verb_followup.clone().or_not()).validate(
             |((base_form, base_expr), followup), e, emit| {
                 if let Some(followup) = followup {
                     if !base_form.intersects(ClauseForm::TE) {
@@ -673,6 +674,41 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                 }
             },
         );
+
+        let nullary_base_verb = choice((
+            inflected(
+                dict,
+                forms,
+                SurfaceFlags::VERBS - SurfaceFlags::VERB_CONNECTIVE,
+                SurfaceFlags::VERBS - SurfaceFlags::VERB_CONNECTIVE,
+            )
+            .map_with(|(flags, candidates), e| {
+                let form = ClauseForm::from_surface_flags(flags);
+                let expr = ExprF::Var(Name::Candidates(candidates));
+                (form, SpannedExpr::new(e.span(), expr))
+            }),
+            suru_verb.clone(),
+        ));
+
+        let nullary_verb = nullary_base_verb
+            .then(verb_followup.clone().or_not())
+            .validate(|((base_form, base_expr), followup), e, emit| {
+                let form = if let Some(followup) = followup {
+                    if !base_form.intersects(ClauseForm::TE) {
+                        // TODO make this error better
+                        emit.emit(Rich::custom(e.span(), "-te form expected before followup"))
+                    }
+                    followup
+                } else {
+                    base_form
+                };
+                let expr = ExprF::Apply {
+                    callee: Box::new(base_expr),
+                    args: vec![],
+                };
+                (form, SpannedExpr::new(e.span(), expr))
+            })
+            .then_ignore(trivia.clone());
 
         // let let let let in
         let let_expr = tok!(just('●'))
@@ -866,6 +902,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             compare_expr.clone(),
             has_expr.clone(),
             validate_form(apply_expr.clone(), |(c, _)| *c, ClauseForm::FINAL),
+            validate_form(nullary_verb.clone(), |(c, _)| *c, ClauseForm::FINAL),
             prefixed_arg.clone(),
         ))
         .boxed();
@@ -937,6 +974,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             list_expr.clone(),
             range_expr.clone(),
             cons_expr.clone(),
+            nullary_verb.clone(),
             arith_expr.clone(),
         ));
 
@@ -1045,8 +1083,9 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             !SurfaceFlags::VERB_CONNECTIVE,
             SurfaceFlags::FINITES,
         )
-        .to_slice(),
-        noun.clone()
+        .to_slice()
+        .then_ignore(trivia.clone()),
+        choice((noun.clone(), variable_name.clone()))
             .then_ignore(suru_validate_finite.clone().or_not()),
     ));
 
