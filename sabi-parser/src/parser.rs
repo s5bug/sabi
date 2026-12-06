@@ -187,20 +187,19 @@ fn inflected<'dict, 'src>(
     })
 }
 
-fn ja_paren<'src, O, E: chumsky::extra::ParserExtra<'src, &'src str>>(
-    item: impl Parser<'src, &'src str, O, E> + Clone,
-) -> impl Parser<'src, &'src str, O, E> + Clone {
+fn ja_paren<'src: 'b, 'b, O: 'b>(item: BoxedParser<'src, 'b, O>) -> BoxedParser<'src, 'b, O> {
     choice((
         item.clone().delimited_by(just('（'), just('）')),
         item.clone().delimited_by(just('〈'), just('〉')),
         item.delimited_by(just('【'), just('】')),
     ))
+    .boxed()
 }
 
 // 1+
-fn explicit_list<'src, Item, E: chumsky::extra::ParserExtra<'src, &'src str>>(
-    item: impl Parser<'src, &'src str, Item, E> + Clone,
-) -> impl Parser<'src, &'src str, Vec<Item>, E> + Clone {
+fn explicit_list<'src: 'b, 'b, Item: 'b>(
+    item: BoxedParser<'src, 'b, Item>,
+) -> BoxedParser<'src, 'b, Vec<Item>> {
     let list_to = just('と').and_is(choice((just("という"), just("と言う"))).not());
 
     let continue_to = list_to
@@ -224,12 +223,13 @@ fn explicit_list<'src, Item, E: chumsky::extra::ParserExtra<'src, &'src str>>(
 
     item.then(choice((continue_to, continue_comma)).or_not())
         .map(|(h, t)| std::iter::once(h).chain(t.into_iter().flatten()).collect())
+        .boxed()
 }
 
 // 2+
-fn explicit_multilist<'src, Item, E: chumsky::extra::ParserExtra<'src, &'src str>>(
-    item: impl Parser<'src, &'src str, Item, E> + Clone,
-) -> impl Parser<'src, &'src str, Vec<Item>, E> + Clone {
+fn explicit_multilist<'src: 'b, 'b, Item: 'b>(
+    item: BoxedParser<'src, 'b, Item>,
+) -> BoxedParser<'src, 'b, Vec<Item>> {
     let list_to = just('と').and_is(choice((just("という"), just("と言う"))).not());
 
     let continue_to = list_to
@@ -253,6 +253,7 @@ fn explicit_multilist<'src, Item, E: chumsky::extra::ParserExtra<'src, &'src str
 
     item.then(choice((continue_to, continue_comma)))
         .map(|(h, t)| std::iter::once(h).chain(t).collect())
+        .boxed()
 }
 
 fn validate_form<'src, R>(
@@ -499,9 +500,9 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
 
     // end Tokens
 
-    let cons_list = recursive::<_, Pattern<'src>, _, _, _>(|cons_list| {
+    let cons_list: BoxedParser<'src, 'b, _> = recursive::<_, Pattern<'src>, _, _, _>(|cons_list| {
         let cons_elmt = choice((
-            ja_paren(cons_list),
+            ja_paren(cons_list.boxed()),
             variable_name.clone().map(|v| Pattern::Var(v)),
             tok!(just('空')).to(Pattern::Nil),
         ));
@@ -514,7 +515,8 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             .foldr(cons_elmt.clone(), |head, tail| {
                 Pattern::Cons(Box::new(head), Box::new(tail))
             })
-    });
+    })
+    .boxed();
 
     let param_pattern: BoxedParser<'src, 'b, Pattern> = choice((
         cons_list.clone(),
