@@ -327,7 +327,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
     let de = tok!(just('で')).ignored();
     let ni = tok!(just('に')).ignored();
 
-    let copula_final = tok!(choice((
+    let copula_final: BoxedParser<'src, 'b, ClauseForm> = tok!(choice((
         just("でございます"),
         just("で御座います"),
         just("である"),
@@ -335,9 +335,12 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
         just("です"),
         just("だ"),
     )))
-    .to(ClauseForm::FINITE);
-    let copula_connective =
-        tok!(choice((just("であり"), just("で在り"), just("で")))).to(ClauseForm::CONNECTIVE);
+    .to(ClauseForm::FINITE)
+    .boxed();
+    let copula_connective: BoxedParser<'src, 'b, ClauseForm> =
+        tok!(choice((just("であり"), just("で在り"), just("で"))))
+            .to(ClauseForm::CONNECTIVE)
+            .boxed();
 
     let suru_finite_raw =
         choice((just("します"), just("為ます"), just("する"), just("為る"))).to(ClauseForm::FINITE);
@@ -349,7 +352,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
     .to(ClauseForm::CONNECTIVE);
 
     let suru_any_raw = choice((suru_finite_raw, suru_te_raw, suru_conn_raw));
-    let suru_any = tok!(suru_any_raw);
+    let suru_any: BoxedParser<'src, 'b, ClauseForm> = tok!(suru_any_raw).boxed();
     let suru_validate_finite = validate_form(suru_any.clone(), |x| *x, ClauseForm::FINITE);
 
     // the computer does for the user
@@ -394,14 +397,15 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
     )))
     .to(ClauseForm::CONNECTIVE);
 
-    let verb_followup = choice((
+    let verb_followup: BoxedParser<'src, 'b, ClauseForm> = choice((
         kureru_finite,
         kureru_te,
         kureru_conn,
         shimau_finite,
         shimau_te,
         shimau_conn,
-    ));
+    ))
+    .boxed();
 
     let lambda_aru = tok!(choice((just("或る"), just("或")))).ignored();
 
@@ -465,13 +469,14 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
     // TODO make this use sabi-numbers: match any string of tokens, and if parse fails: no digits present → reject, digits present → validate with error
     let number_kanji = one_of(NUMBER_KANJI).ignored();
 
-    let variable_name = tok!(
+    let variable_name: BoxedParser<'src, 'b, &'src str> = tok!(
         katakana_char
             .ignore_then(choice((katakana_char, number_kanji)).repeated())
             .ignore_then(tachi.or_not())
             .ignored()
             .to_slice()
-    );
+    )
+    .boxed();
 
     // noun must be made of han
     let han_char = just('々')
@@ -511,20 +516,21 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             })
     });
 
-    let param_pattern = choice((
+    let param_pattern: BoxedParser<'src, 'b, Pattern> = choice((
         cons_list.clone(),
         ja_paren(cons_list.clone()),
         variable_name.clone().map(Pattern::Var),
         han_word.clone().filter(|s| *s == "空").to(Pattern::Nil),
-    ));
+    ))
+    .boxed();
 
-    let param_list = explicit_list(param_pattern);
+    let param_list: BoxedParser<'src, 'b, Vec<Pattern>> = explicit_list(param_pattern).boxed();
 
     let expr = recursive::<'src, 'b, _, (ClauseForm, SpannedExpr<'dict, 'src>), _, _, _>(|expr| {
         let specific_expr = |cf| validate_form(expr.clone(), |(c, _)| *c, cf);
 
         // TODO ideally refactor to propagate the ClauseForm but without ending up with multiple validations at the same spot
-        let expr_final_form = specific_expr(ClauseForm::FINAL);
+        let expr_final_form: BoxedParser<'src, 'b, _> = specific_expr(ClauseForm::FINAL).boxed();
 
         let paren_expr = ja_paren(expr_final_form.clone()).map(|(_, e)| (ClauseForm::NOMINAL, e));
 
@@ -603,7 +609,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             noun.clone().map(Pattern::Var),
         ));
 
-        let bind_ha = binding_lhs
+        let bind_ha: BoxedParser<'src, 'b, _> = binding_lhs
             .clone()
             .then_ignore(choice((ha.clone(), mo.clone())))
             .then(expr_final_form.clone())
@@ -617,9 +623,10 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                     .or_not()
                     .then_ignore(end_of_declaration.clone())
                     .ignored(),
-            )));
+            )))
+            .boxed();
 
-        let lambda = lambda_aru
+        let lambda: BoxedParser<'src, 'b, _> = lambda_aru
             .clone()
             .ignore_then(param_list.clone())
             .then_ignore(de.clone())
@@ -631,7 +638,8 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                     body: Box::new(body),
                 };
                 (form, SpannedExpr::new(e.span(), expr))
-            });
+            })
+            .boxed();
 
         // suru can target a lambda, variable name, or a noun
         let suru_verb = choice((
@@ -691,7 +699,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             suru_verb.clone(),
         ));
 
-        let nullary_verb = nullary_base_verb
+        let nullary_verb: BoxedParser<'src, 'b, _> = nullary_base_verb
             .then(verb_followup.clone().or_not())
             .validate(|((base_form, base_expr), followup), e, emit| {
                 let form = if let Some(followup) = followup {
@@ -709,10 +717,11 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                 };
                 (form, SpannedExpr::new(e.span(), expr))
             })
-            .then_ignore(trivia.clone());
+            .then_ignore(trivia.clone())
+            .boxed();
 
         // let let let let in
-        let let_expr = tok!(just('●'))
+        let let_expr: BoxedParser<'src, 'b, _> = tok!(just('●'))
             .ignore_then(bind_ha.clone())
             .repeated()
             .at_least(1)
@@ -727,7 +736,8 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                     body: Box::new(body),
                 };
                 (form, SpannedExpr::new(e.span(), expr))
-            });
+            })
+            .boxed();
 
         // prefixed_arg allows XいYでZる to be [like] Z(X(Y))
         let prefixed_arg: BoxedParser<'src, 'b, (ClauseForm, SpannedExpr<'dict, 'src>)> =
@@ -781,7 +791,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             .ignore_then(arith_expr.clone())
             .then_ignore(list_miman.clone());
 
-        let range_expr = arith_expr
+        let range_expr: BoxedParser<'src, 'b, _> = arith_expr
             .clone()
             .then(choice((
                 range_zero_made.to((None, true)),
@@ -802,9 +812,10 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                     inclusive,
                 };
                 (form, SpannedExpr::new(e.span(), expr))
-            });
+            })
+            .boxed();
 
-        let cons_expr = prefixed_arg
+        let cons_expr: BoxedParser<'src, 'b, _> = prefixed_arg
             .clone()
             .then_ignore(tok!(just('・')))
             .repeated()
@@ -812,17 +823,20 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             .foldr_with(prefixed_arg.clone(), |(_, head), (tail_form, tail), e| {
                 let expr = ExprF::Cons(Box::new(head), Box::new(tail));
                 (tail_form, SpannedExpr::new(e.span(), expr))
-            });
+            })
+            .boxed();
 
         let list_item: BoxedParser<'src, 'b, (ClauseForm, SpannedExpr<'dict, 'src>)> =
             choice((range_expr.clone(), cons_expr.clone(), prefixed_arg.clone())).boxed();
 
-        let list_expr = explicit_multilist(list_item.clone()).map_with(|l, e| {
-            let expr = ExprF::List(l.into_iter().map(|(_, e)| e).collect());
-            (ClauseForm::NOMINAL, SpannedExpr::new(e.span(), expr))
-        });
+        let list_expr: BoxedParser<'src, 'b, _> = explicit_multilist(list_item.clone())
+            .map_with(|l, e| {
+                let expr = ExprF::List(l.into_iter().map(|(_, e)| e).collect());
+                (ClauseForm::NOMINAL, SpannedExpr::new(e.span(), expr))
+            })
+            .boxed();
 
-        let arg_list = explicit_list(list_item.clone());
+        let arg_list: BoxedParser<'src, 'b, _> = explicit_list(list_item.clone()).boxed();
 
         // TODO add ooiwake[deha, ja, ga]nai and ookunai
         // TODO map to binops
@@ -834,7 +848,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
         .map(|spanned| spanned.map(Name::Exact))
         .map(|spanned| spanned.map(ExprF::Var))
         .map(|spanned| SpannedExpr::new(spanned.span, spanned.inner));
-        let compare_expr = prefixed_arg
+        let compare_expr: BoxedParser<'src, 'b, _> = prefixed_arg
             .clone()
             .then_ignore(tok!(just('が')))
             .then(prefixed_arg.clone())
@@ -846,12 +860,13 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                     args: vec![x, y],
                 };
                 (form, SpannedExpr::new(e.span(), expr))
-            });
+            })
+            .boxed();
 
         let exists = tok!(choice((just("がある"), just("が有る"))))
             .to_span()
             .map(|span| SpannedExpr::new(span, ExprF::Var(Name::Exact("有る"))));
-        let has_expr = prefixed_arg
+        let has_expr: BoxedParser<'src, 'b, _> = prefixed_arg
             .clone()
             .then_ignore(ni.clone())
             .then(prefixed_arg.clone())
@@ -863,7 +878,8 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                     args: vec![m, k],
                 };
                 (form, SpannedExpr::new(e.span(), expr))
-            });
+            })
+            .boxed();
 
         let verb_call = tok!(just("を"))
             .ignore_then(arg_list.clone().then_ignore(de.clone()).or_not())
@@ -878,7 +894,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                     .map_with(|expr, e| SpannedExpr::new(e.span(), expr)),
             )
             .map(|(args, callee)| (ClauseForm::NOMINAL, args.unwrap_or_default(), callee));
-        let apply_expr = arg_list
+        let apply_expr: BoxedParser<'src, 'b, _> = arg_list
             .clone()
             .then(tok!(just("の皆")).ignored().or_not())
             .then(choice((verb_call.clone(), noun_call.clone())))
@@ -897,7 +913,8 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                     }
                 };
                 (form, SpannedExpr::new(e.span(), expr))
-            });
+            })
+            .boxed();
 
         let condition: BoxedParser<'src, 'b, (ClauseForm, SpannedExpr<'dict, 'src>)> = choice((
             compare_expr.clone(),
@@ -920,7 +937,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             .then_ignore(comma.clone().or_not())
             .then(expr_final_form.clone())
             .then(copula_final.clone().or_not());
-        let moshi_if_expr = moshi
+        let moshi_if_expr: BoxedParser<'src, 'b, _> = moshi
             .ignore_then(condition.clone())
             .then_ignore(tok!(just("なら")))
             .then_ignore(comma.clone().or_not())
@@ -941,9 +958,10 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                     };
                     (form, SpannedExpr::new(e.span(), expr))
                 },
-            );
+            )
+            .boxed();
 
-        let condition_expr = condition
+        let condition_expr: BoxedParser<'src, 'b, _> = condition
             .clone()
             .then(choice((
                 condition_plain_if.map(Some),
@@ -961,7 +979,8 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                 } else {
                     (ClauseForm::NOMINAL, cond)
                 }
-            });
+            })
+            .boxed();
 
         // prevent blocks from left-recursing
         let single_expr_core = choice((
@@ -984,7 +1003,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             .then_ignore(choice((ha.clone(), mo.clone())))
             .then(specific_expr(ClauseForm::FINAL));
 
-        let where_tail = comma
+        let where_tail: BoxedParser<'src, 'b, _> = comma
             .clone()
             .or_not()
             .ignore_then(tadashi)
@@ -1003,7 +1022,8 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                 bindings.push((last_pat, last_rhs));
                 let form = copula.unwrap_or(last_form);
                 (form, bindings)
-            });
+            })
+            .boxed();
 
         let single_expr: BoxedParser<'src, 'b, (ClauseForm, SpannedExpr<'dict, 'src>)> =
             single_expr_core
