@@ -3,9 +3,9 @@ use crate::jmdict_flags::{FstEntry, SurfaceFlags};
 use bitflags::bitflags;
 use chumsky::pratt::*;
 use chumsky::prelude::*;
+use sabi_numbers::tokens::NumberToken;
 use std::borrow::Cow;
 use unicode_script::{Script, UnicodeScript};
-
 // TODO turn relevant // comments into /// doc comments
 // TODO better error recovery: unified lexer+parser means error handling is hard
 
@@ -292,6 +292,13 @@ fn make_binop<'dict, 'src, 'b>(
     (right_form, SpannedExpr::new(e.span(), expr))
 }
 
+fn numbers_parser<'src, 'b>() -> BoxedParser<'src, 'b, i64> {
+    // TODO make this use sabi-numbers: match any string of tokens, and if parse fails: no digits present → reject, digits present → validate with error
+    let number_tokens_parser: BoxedParser<'src, 'b, Vec<NumberToken>> = todo!();
+
+    todo!();
+}
+
 // lifetimes:
 // - 'src outlives (exclusive in practice) 'b because the parser ('b) borrows from 'src
 // - 'dict outlives (inclusive) 'src because the parser can produce 'dict spans
@@ -467,12 +474,11 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
     let katakana_char = just('ー')
         .or(any().filter(|c: &char| c.script() == Script::Katakana))
         .ignored();
-    // TODO make this use sabi-numbers: match any string of tokens, and if parse fails: no digits present → reject, digits present → validate with error
-    let number_kanji = one_of(NUMBER_KANJI).ignored();
+    let number: BoxedParser<'src, 'b, _> = numbers_parser();
 
     let variable_name: BoxedParser<'src, 'b, &'src str> = tok!(
         katakana_char
-            .ignore_then(choice((katakana_char, number_kanji)).repeated())
+            .ignore_then(choice((katakana_char.ignored(), number.clone().ignored(),)).repeated())
             .ignore_then(tachi.or_not())
             .ignored()
             .to_slice()
@@ -492,8 +498,6 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
     )
     .boxed();
 
-    // TODO fix `number` to validate and actually parse
-    let number = han_word.clone().filter(|s: &&str| is_valid_number_form(s));
     let noun = han_word
         .clone()
         .filter(|s: &&str| !is_valid_number_form(s) && *s != "空" && *s != "無");
@@ -545,22 +549,33 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             .map_with(|(_, expr), e| StrPart::Interpolation(expr));
 
         let escape_char = just('※');
-        let escape_kome = escape_char.to("※");
+        let escape_kome: BoxedParser<'src, 'b, Cow<'src, str>> =
+            escape_char.to(Cow::Borrowed("※")).boxed();
         // TODO escapes for 「」『』
-        let escape_newline = just('行').to("\n");
+        let escape_newline: BoxedParser<'src, 'b, Cow<'src, str>> =
+            just('行').to(Cow::Borrowed("\n")).boxed();
         // leaving out tab on purpose for now, but ※表 if I ever add it
         // todo make this use the proper expression parenthetical?
-        let escape_unicode = just('字').ignore_then(
-            number
-                .map(|sl: &'src str| todo!())
-                .delimited_by(just("【"), just("】")),
-        );
+        let escape_unicode: BoxedParser<'src, 'b, Cow<'src, str>> = just('字')
+            .ignore_then(
+                number
+                    .validate(|cn: i64, e, emit| {
+                        let Ok(in_range) = u32::try_from(cn) else {
+                            // TODO make this error better
+                            emit.emit(Rich::custom(e.span(), "invalid unicode escape"));
+                            return Cow::Borrowed("");
+                        };
+                        let Ok(as_char) = char::try_from(in_range) else {
+                            emit.emit(Rich::custom(e.span(), "invalid unicode escape"));
+                            return Cow::Borrowed("");
+                        };
+                        Cow::Owned(String::from(as_char))
+                    })
+                    .delimited_by(just("【"), just("】")),
+            )
+            .boxed();
         let escape = escape_char
-            .ignore_then(choice((
-                escape_kome.map(|sr: &'static str| Cow::Borrowed(sr)),
-                escape_newline.map(|sr: &'static str| Cow::Borrowed(sr)),
-                escape_unicode.map(|so: String| Cow::Owned(so)),
-            )))
+            .ignore_then(choice((escape_kome, escape_newline, escape_unicode)))
             .map(|cow| StrPart::Literal(cow));
 
         let mk_string = |open: char, close: char| {

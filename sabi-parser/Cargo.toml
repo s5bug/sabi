@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+sabi_numbers = { path = "../sabi-numbers" }
+
 bitflags = "2.13.2"
 chumsky = { workspace = true }
 fst = { workspace = true }

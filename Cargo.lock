@@ -486,6 +486,7 @@ dependencies = [
  "chumsky",
  "fst",
  "recursion",
+ "sabi_numbers",
  "unicode-script",
 ]
 
