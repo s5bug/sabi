@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum NumberToken {
     // minus sign
@@ -67,7 +70,7 @@ pub const TOKEN_MATCHES: &[(NumberToken, &[&str])] = &[
     // fractions
     (NumberToken::Fraction(-1), &["分"]),
     (NumberToken::Fraction(-2), &["厘", "釐"]),
-    (NumberToken::Fraction(-3), &["毛", "毫", "釐"]),
+    (NumberToken::Fraction(-3), &["毛", "毫"]),
     (NumberToken::Fraction(-4), &["糸", "絲"]),
     (NumberToken::Fraction(-5), &["忽"]),
     (NumberToken::Fraction(-6), &["微"]),
@@ -93,3 +96,54 @@ pub const TOKEN_MATCHES: &[(NumberToken, &[&str])] = &[
     (NumberToken::Fraction(-23), &["阿摩羅"]),
     (NumberToken::Fraction(-24), &["涅槃寂静", "涅槃寂靜"]),
 ];
+
+static MATCHES_BY_FIRST_CHAR: LazyLock<HashMap<char, Vec<(&'static str, NumberToken)>>> =
+    LazyLock::new(|| {
+        let mut map: HashMap<char, Vec<(&'static str, NumberToken)>> = HashMap::new();
+        for &(token, matches) in TOKEN_MATCHES {
+            for &entry in matches {
+                let first = entry
+                    .chars()
+                    .next()
+                    .expect("all TOKEN_MATCHES are non-empty");
+                map.entry(first).or_default().push((entry, token));
+            }
+        }
+        for entry_set in map.values_mut() {
+            entry_set.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        }
+        map
+    });
+
+impl NumberToken {
+    pub fn lex<'src>(mut s: &'src str) -> Vec<Result<NumberToken, &'src str>> {
+        let mbfc = &*MATCHES_BY_FIRST_CHAR;
+        let mut toks = Vec::new();
+        let mut pos = 0;
+        let mut nonmatch_start: Option<usize> = None;
+
+        while let Some(first) = s[pos..].chars().next() {
+            let rest = &s[pos..];
+            let matched = mbfc
+                .get(&first)
+                .and_then(|matches| matches.iter().find(|(pat, _)| rest.starts_with(pat)));
+
+            if let Some((actual_match, tok)) = matched {
+                if let Some(start) = nonmatch_start.take() {
+                    toks.push(Err(&s[start..pos]));
+                }
+                toks.push(Ok(*tok));
+                pos += actual_match.len();
+            } else {
+                nonmatch_start.get_or_insert(pos);
+                pos += first.len_utf8();
+            }
+        }
+
+        if let Some(start) = nonmatch_start {
+            toks.push(Err(&s[start..pos]));
+        }
+
+        toks
+    }
+}

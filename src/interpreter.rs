@@ -94,9 +94,7 @@ impl<'dict, 'src, 'ast> Value<'dict, 'src, 'ast> {
                     String::from("偽")
                 }
             }
-            Value::Int(i) => {
-                todo!("japanese number printer")
-            }
+            Value::Int(i) => sabi_numbers::print::print_integer(*i),
             Value::List(v) => {
                 let with_commas = v.iter().map(Value::show).collect::<Vec<_>>().join("、");
                 format!("【{}】", with_commas)

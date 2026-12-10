@@ -3,57 +3,12 @@ use crate::jmdict_flags::{FstEntry, SurfaceFlags};
 use bitflags::bitflags;
 use chumsky::pratt::*;
 use chumsky::prelude::*;
+use sabi_numbers::parse::NumberParseError;
 use sabi_numbers::tokens::NumberToken;
 use std::borrow::Cow;
 use unicode_script::{Script, UnicodeScript};
 // TODO turn relevant // comments into /// doc comments
 // TODO better error recovery: unified lexer+parser means error handling is hard
-
-const NUMBER_KANJI: &str = concat!(
-    "零〇", // 0
-    // TODO support multi-character 10^-13 and below
-    "漠",         // 10^-12
-    "渺",         // 10^-11
-    "埃",         // 10^-10
-    "塵",         // 10^-9
-    "沙",         // 10^-8
-    "繊",         // 10^-7
-    "微",         // 10^-6
-    "忽",         // 10^-5
-    "糸",         // 10^-4
-    "毛",         // 10^-3
-    "厘",         // 10^-2
-    "分",         // 10^-1
-    "割",         // flagged in validation: Sabi doesn't support wari-based measurements, use ichibu
-    "一壱弌壹",   // 1
-    "二弐弍貳貮", // 2
-    "三参參弎",   // 3
-    "四肆",       // 4
-    "五伍",       // 5
-    "六陸",       // 6
-    "七漆柒",     // 7
-    "八捌",       // 8
-    "九玖",       // 9
-    "十拾什",     // 10
-    "廿卄",       // 20
-    "卅丗",       // 30
-    "卌",         // 40
-    "百陌佰",     // 10^2
-    "千阡仟",     // 10^3
-    "万萬",       // 10^4
-    "億",         // 10^8
-    "兆",         // 10^12
-    "京",         // 10^16
-    "垓",         // 10^20
-    "𥝱秭",       // 10^24
-    "穣",         // 10^28
-    "溝",         // 10^32
-    "澗",         // 10^36
-    "正",         // 10^40
-    "載",         // 10^44
-    "極",         // 10^48
-                  // TODO support multi-character 10^52 and up
-);
 
 // expressions parse whatever form they're in and then are rejected based on context
 bitflags! {
@@ -88,11 +43,6 @@ impl ClauseForm {
         }
         cf
     }
-}
-
-fn is_valid_number_form(s: &str) -> bool {
-    let digits = s.strip_prefix("負").unwrap_or(s);
-    !digits.is_empty() && digits.chars().all(|c| NUMBER_KANJI.contains(c))
 }
 
 fn is_han(c: char) -> bool {
@@ -292,11 +242,51 @@ fn make_binop<'dict, 'src, 'b>(
     (right_form, SpannedExpr::new(e.span(), expr))
 }
 
-fn numbers_parser<'src, 'b>() -> BoxedParser<'src, 'b, i64> {
-    // TODO make this use sabi-numbers: match any string of tokens, and if parse fails: no digits present → reject, digits present → validate with error
-    let number_tokens_parser: BoxedParser<'src, 'b, Vec<NumberToken>> = todo!();
+fn match_digit<'src: 'b, 'b>() -> BoxedParser<'src, 'b, ()> {
+    let big_str: String = sabi_numbers::tokens::TOKEN_MATCHES
+        .iter()
+        .filter_map(|(tok, slice)| {
+            if matches!(tok, NumberToken::Zero | NumberToken::Digit(_)) {
+                Some(slice.iter().copied())
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .collect();
 
-    todo!();
+    one_of(big_str).ignored().boxed()
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum HanClassification<'src> {
+    // TODO support more number types
+    Number(i64),
+    InvalidNumber(NumberParseError),
+    Nil,
+    Unit,
+    Noun(&'src str),
+}
+
+fn classify_han<'src>(han: &'src str) -> HanClassification<'src> {
+    match han {
+        "空" => return HanClassification::Nil,
+        "無" => return HanClassification::Unit,
+        _ => {}
+    }
+
+    let Ok(num_toks) = NumberToken::lex(han)
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return HanClassification::Noun(han);
+    };
+
+    match sabi_numbers::parse::parse_integer(num_toks.as_slice()) {
+        Ok(n) => HanClassification::Number(n),
+        Err(npe) if npe.probably_not_number() => HanClassification::Noun(han),
+        Err(npe) => HanClassification::InvalidNumber(npe),
+    }
 }
 
 // lifetimes:
@@ -474,11 +464,10 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
     let katakana_char = just('ー')
         .or(any().filter(|c: &char| c.script() == Script::Katakana))
         .ignored();
-    let number: BoxedParser<'src, 'b, _> = numbers_parser();
 
     let variable_name: BoxedParser<'src, 'b, &'src str> = tok!(
         katakana_char
-            .ignore_then(choice((katakana_char.ignored(), number.clone().ignored(),)).repeated())
+            .ignore_then(choice((katakana_char.ignored(), match_digit().ignored(),)).repeated())
             .ignore_then(tachi.or_not())
             .ignored()
             .to_slice()
@@ -489,18 +478,56 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
     let han_char = just('々')
         .or(any().filter(|c: &char| c.script() == Script::Han))
         .ignored();
-    let han_word: BoxedParser<'src, 'b, &'src str> = tok!(
-        han_char
-            .and_is(noun_stop_boundary.not())
-            .repeated()
-            .at_least(1)
-            .to_slice()
-    )
-    .boxed();
+    let han_word_raw: BoxedParser<'src, 'b, &'src str> = han_char
+        .and_is(noun_stop_boundary.not())
+        .repeated()
+        .at_least(1)
+        .to_slice()
+        .boxed();
 
-    let noun = han_word
+    let classified_han_raw: BoxedParser<'src, 'b, HanClassification<'src>> =
+        han_word_raw.map(classify_han).boxed();
+
+    let classified_han: BoxedParser<'src, 'b, HanClassification<'src>> =
+        tok!(classified_han_raw.clone()).boxed();
+
+    let noun: BoxedParser<'src, 'b, &'src str> = classified_han
         .clone()
-        .filter(|s: &&str| !is_valid_number_form(s) && *s != "空" && *s != "無");
+        .try_map(|ch, span| {
+            if let HanClassification::Noun(n) = ch {
+                Ok(n)
+            } else {
+                // TODO make this error better
+                Err(Rich::custom(span, "expected noun"))
+            }
+        })
+        .boxed();
+
+    let raw_number: BoxedParser<'src, 'b, i64> = classified_han_raw
+        .clone()
+        .try_map(|ch, span| {
+            if let HanClassification::Number(vn) = ch {
+                Ok(Ok(vn))
+            } else if let HanClassification::InvalidNumber(npe) = ch {
+                Ok(Err(npe))
+            } else {
+                // TODO make this error better
+                Err(Rich::custom(span, "expected number"))
+            }
+        })
+        .validate(|r, e, emit| {
+            match r {
+                Ok(n) => n,
+                Err(npe) => {
+                    // TODO make this error better
+                    emit.emit(Rich::custom(e.span(), "invalid number"));
+                    0i64
+                }
+            }
+        })
+        .boxed();
+
+    let number: BoxedParser<'src, 'b, i64> = tok!(raw_number.clone()).boxed();
 
     // end Tokens
 
@@ -526,7 +553,10 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
         cons_list.clone(),
         ja_paren(cons_list.clone()),
         variable_name.clone().map(Pattern::Var),
-        han_word.clone().filter(|s| *s == "空").to(Pattern::Nil),
+        classified_han
+            .clone()
+            .filter(|ch| *ch == HanClassification::Nil)
+            .to(Pattern::Nil),
     ))
     .boxed();
 
@@ -558,7 +588,9 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
         // todo make this use the proper expression parenthetical?
         let escape_unicode: BoxedParser<'src, 'b, Cow<'src, str>> = just('字')
             .ignore_then(
-                number
+                // TODO han_word_raw and manual classification to forbid ws/comments
+                raw_number
+                    .clone()
                     .validate(|cn: i64, e, emit| {
                         let Ok(in_range) = u32::try_from(cn) else {
                             // TODO make this error better
@@ -578,7 +610,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             .ignore_then(choice((escape_kome, escape_newline, escape_unicode)))
             .map(|cow| StrPart::Literal(cow));
 
-        let mk_string = |open: char, close: char| {
+        let mk_string = |open: char, close: char| -> BoxedParser<'src, 'b, Vec<StrPart<'src, _>>> {
             let nonempty_text_part = any()
                 .and_is(choice((just(close), interp_open, escape_char)).not())
                 .repeated()
@@ -589,33 +621,33 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                 .repeated()
                 .collect::<Vec<_>>()
                 .delimited_by(just(open), just(close))
+                .boxed()
         };
-        let string = choice((mk_string('「', '」'), mk_string('『', '』')))
-            .then_ignore(trivia.clone())
-            .map_with(|parts, e| SpannedExpr::new(e.span(), ExprF::Str(parts)));
+        let string =
+            choice((mk_string('「', '」'), mk_string('『', '』'))).then_ignore(trivia.clone());
 
         let atom = choice((
-            string,
-            variable_name
+            string.map(ExprF::Str),
+            variable_name.clone().map(Name::Exact).map(ExprF::Var),
+            classified_han_raw
                 .clone()
-                .map(Name::Exact)
-                .map(ExprF::Var)
-                .map_with(|expr, e| SpannedExpr::new(e.span(), expr)),
-            han_word
-                .clone()
-                .map(|n| {
-                    if n == "空" {
-                        ExprF::Nil
-                    } else if n == "無" {
-                        ExprF::Unit
-                    } else if is_valid_number_form(n) {
-                        todo!()
-                    } else {
-                        ExprF::Var(Name::Exact(n))
+                .validate(|ch, e, emit| {
+                    match ch {
+                        HanClassification::Number(i) => ExprF::Int(i),
+                        HanClassification::InvalidNumber(npe) => {
+                            // TODO make this error better
+                            emit.emit(Rich::custom(e.span(), "invalid number"));
+                            // TODO ExprF::Error
+                            ExprF::Int(0)
+                        }
+                        HanClassification::Nil => ExprF::Nil,
+                        HanClassification::Unit => ExprF::Unit,
+                        HanClassification::Noun(sl) => ExprF::Var(Name::Exact(sl)),
                     }
                 })
-                .map_with(|expr, e| SpannedExpr::new(e.span(), expr)),
+                .then_ignore(trivia.clone()),
         ))
+        .map_with(|expr, e| SpannedExpr::new(e.span(), expr))
         .map(|expr| (ClauseForm::NOMINAL, expr));
 
         let arg = choice((paren_expr.clone(), atom.clone()));
@@ -687,8 +719,9 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
         ));
 
         // TODO validate the base verb form to make sure the followup is only present against _TE
-        let verb = base_verb.then(verb_followup.clone().or_not()).validate(
-            |((base_form, base_expr), followup), e, emit| {
+        let verb = base_verb
+            .then(verb_followup.clone().or_not())
+            .validate(|((base_form, base_expr), followup), e, emit| {
                 if let Some(followup) = followup {
                     if !base_form.intersects(ClauseForm::TE) {
                         // TODO improve this error message
@@ -698,8 +731,8 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                 } else {
                     (base_form, base_expr)
                 }
-            },
-        );
+            })
+            .then_ignore(trivia.clone());
 
         let nullary_base_verb = choice((
             inflected(
@@ -1069,7 +1102,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
         let action_stmt = single_expr
             .clone()
             .then(choice((
-                just('、').to(ClauseForm::TE | ClauseForm::CONNECTIVE),
+                comma.clone().to(ClauseForm::TE | ClauseForm::CONNECTIVE),
                 end_of_declaration.clone().to(ClauseForm::FINAL),
             )))
             .validate(|((found_form, expr), expected_form), e, emit| {
