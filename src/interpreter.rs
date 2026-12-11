@@ -13,16 +13,19 @@ pub enum Builtin {
     Multiply,
     Divide,
 
+    Equal,
+
     Show,
     Print,
 }
 
 impl Builtin {
-    const ALL: [Builtin; 6] = [
+    const ALL: [Builtin; 7] = [
         Builtin::Add,
         Builtin::Subtract,
         Builtin::Multiply,
         Builtin::Divide,
+        Builtin::Equal,
         Builtin::Show,
         Builtin::Print,
     ];
@@ -36,13 +39,25 @@ impl Builtin {
             (Builtin::Subtract, [Value::Int(x), Value::Int(y)]) => Value::Int(x - y),
             (Builtin::Multiply, [Value::Int(x), Value::Int(y)]) => Value::Int(x * y),
             (Builtin::Divide, [Value::Int(x), Value::Int(y)]) => Value::Int(x / y),
+            (Builtin::Equal, [x, y]) => Value::Bool(x == y),
             (Builtin::Show, [v]) => {
                 println!("{}", v.show());
                 Value::Unit
             }
-            (Builtin::Print, [Value::Str(s)]) => {
-                println!("{}", s);
-                Value::Unit
+            (Builtin::Print, [Value::List(l)]) => {
+                let to_str: Result<String, ()> = l
+                    .iter()
+                    .map(|v| match v {
+                        Value::Char(c) => Ok(*c),
+                        _ => Err(()),
+                    })
+                    .collect();
+                if let Ok(to_str) = to_str {
+                    println!("{}", to_str);
+                    Value::Unit
+                } else {
+                    todo!("type error")
+                }
             }
 
             _ => todo!("runtime errors"),
@@ -55,6 +70,7 @@ impl Builtin {
             Builtin::Subtract => "引く",
             Builtin::Multiply => "掛ける",
             Builtin::Divide => "割る",
+            Builtin::Equal => "等しい",
             Builtin::Show => "表示",
             Builtin::Print => "出力",
         }
@@ -67,13 +83,12 @@ pub enum Value<'dict, 'src, 'ast> {
 
     Int(i64),
 
+    Char(char),
+
     // TODO figure out if this can be Cow or Arc or something
     List(imbl::Vector<Value<'dict, 'src, 'ast>>),
 
     Unit,
-
-    // TODO strings as list of char instead
-    Str(String),
 
     Closure {
         env: Env<'dict, 'src, 'ast>,
@@ -95,26 +110,12 @@ impl<'dict, 'src, 'ast> Value<'dict, 'src, 'ast> {
                 }
             }
             Value::Int(i) => sabi_numbers::print::print_integer(*i),
+            Value::Char(c) => format!("『{c}』"),
             Value::List(v) => {
                 let with_commas = v.iter().map(Value::show).collect::<Vec<_>>().join("、");
                 format!("【{}】", with_commas)
             }
             Value::Unit => String::from("無"),
-            Value::Str(s) => {
-                // print out s in 「」 with ※ escaping any internal characters
-                let mut escaped = String::with_capacity(s.len() + 8);
-
-                for ch in s.chars() {
-                    match ch {
-                        '※' => escaped.push_str("※※"),
-                        '「' => escaped.push_str("※「"),
-                        '」' => escaped.push_str("※」"),
-                        _ => escaped.push(ch),
-                    }
-                }
-
-                format!("「{}」", escaped)
-            }
             Value::Closure { .. } => String::from("《閉包》"),
             Value::Builtin(b) => String::from(b.name()),
         }
@@ -141,11 +142,7 @@ impl<'dict, 'src, 'ast> Env<'dict, 'src, 'ast> {
         match param {
             Pattern::Wildcard => Ok(()),
             Pattern::Var(exact) => {
-                let ent = self
-                    .bindings
-                    .entry(exact)
-                    .or_insert_with(|| Rc::new(OnceCell::new()));
-                ent.set(arg).map_err(|_| RuntimeError::DoubleInitialized)?;
+                self.bindings.insert(exact, Rc::new(OnceCell::from(arg)));
                 Ok(())
             }
             Pattern::Nil => match arg {
@@ -154,10 +151,10 @@ impl<'dict, 'src, 'ast> Env<'dict, 'src, 'ast> {
             },
             Pattern::Cons(h, t) => {
                 let Value::List(mut v) = arg else {
-                    Err(RuntimeError::PatternMismatch)?
+                    return Err(RuntimeError::PatternMismatch);
                 };
                 let Some(head) = v.pop_front() else {
-                    Err(RuntimeError::PatternMismatch)?
+                    return Err(RuntimeError::PatternMismatch);
                 };
                 self.insert_param(h.as_ref(), head)?;
                 self.insert_param(t.as_ref(), Value::List(v))?;
@@ -178,6 +175,39 @@ impl<'dict, 'src, 'ast> Env<'dict, 'src, 'ast> {
             Pattern::Cons(h, t) => {
                 self.insert_lazy_param(h.as_ref())?;
                 self.insert_lazy_param(t.as_ref())?;
+                Ok(())
+            }
+        }
+    }
+
+    fn init_lazy_param(
+        &self,
+        param: &Pattern<'src>,
+        arg: Value<'dict, 'src, 'ast>,
+    ) -> Result<(), RuntimeError> {
+        match param {
+            Pattern::Wildcard => Ok(()),
+            Pattern::Var(exact) => {
+                let cell = self
+                    .bindings
+                    .get(exact)
+                    .ok_or_else(|| RuntimeError::UnboundVariable((*exact).to_owned()))?;
+                cell.set(arg).map_err(|_| RuntimeError::DoubleInitialized)?;
+                Ok(())
+            }
+            Pattern::Nil => match arg {
+                Value::List(v) if v.is_empty() => Ok(()),
+                _ => Err(RuntimeError::PatternMismatch),
+            },
+            Pattern::Cons(h, t) => {
+                let Value::List(mut v) = arg else {
+                    return Err(RuntimeError::PatternMismatch);
+                };
+                let Some(head) = v.pop_front() else {
+                    return Err(RuntimeError::PatternMismatch);
+                };
+                self.init_lazy_param(h.as_ref(), head)?;
+                self.init_lazy_param(t.as_ref(), Value::List(v))?;
                 Ok(())
             }
         }
@@ -239,7 +269,7 @@ pub fn run<'ast, 'dict, 'src>(sabi: &'ast Sabi<'dict, 'src>) -> Result<(), Runti
         }
     }
     for defn in &sabi.defs {
-        env.insert_param(
+        env.init_lazy_param(
             &Pattern::Var(defn.name),
             Value::Closure {
                 env: env.clone(),
@@ -267,6 +297,7 @@ pub fn interpret<'dict, 'src, 'ast, 'env>(
         ExprF::Int(i) => Ok(Value::Int(*i)),
         ExprF::Nil => Ok(Value::List(imbl::Vector::new())),
         ExprF::Unit => Ok(Value::Unit),
+        ExprF::Char(c) => Ok(Value::Char(*c)),
         ExprF::Str(parts) => {
             let mut buf = String::new();
             for part in parts {
@@ -278,7 +309,8 @@ pub fn interpret<'dict, 'src, 'ast, 'env>(
                     }
                 }
             }
-            Ok(Value::Str(buf))
+            let to_imp = buf.chars().map(Value::Char).collect();
+            Ok(Value::List(to_imp))
         }
         ExprF::Var(name) => {
             match name {
@@ -413,7 +445,7 @@ pub fn interpret<'dict, 'src, 'ast, 'env>(
             }
             for (binding_pat, expr) in bindings.iter() {
                 let bind_val = interpret(expr, &new_env)?;
-                new_env.insert_param(binding_pat, bind_val)?;
+                new_env.init_lazy_param(binding_pat, bind_val)?;
             }
             interpret(body.as_ref(), &new_env)
         }

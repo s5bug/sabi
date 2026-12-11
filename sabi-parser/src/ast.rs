@@ -61,6 +61,7 @@ pub enum ExprF<'dict, 'src, Unboxed, Boxed = Unboxed> {
     Nil,
     Unit,
 
+    Char(char),
     Str(Vec<StrPart<'src, Unboxed>>),
 
     Var(Name<'dict, 'src>),
@@ -110,6 +111,7 @@ impl<'dict, 'src, Unboxed> ExprF<'dict, 'src, Unboxed> {
             ExprF::Int(i) => ExprF::Int(i),
             ExprF::Nil => ExprF::Nil,
             ExprF::Unit => ExprF::Unit,
+            ExprF::Char(c) => ExprF::Char(c),
             ExprF::Str(parts) => ExprF::Str(parts.into_iter().map(|sp| sp.map(&mut f)).collect()),
             ExprF::Var(v) => ExprF::Var(v),
             ExprF::List(va) => ExprF::List(va.into_iter().map(f).collect()),
@@ -169,6 +171,7 @@ impl<'dict, 'src, Unboxed> ExprF<'dict, 'src, Unboxed, Box<Unboxed>> {
             ExprF::Int(i) => ExprF::Int(i),
             ExprF::Nil => ExprF::Nil,
             ExprF::Unit => ExprF::Unit,
+            ExprF::Char(c) => ExprF::Char(c),
             ExprF::Str(parts) => ExprF::Str(parts),
             ExprF::Var(v) => ExprF::Var(v),
             ExprF::List(va) => ExprF::List(va),
@@ -226,6 +229,7 @@ impl<'dict, 'src, Unboxed> ExprF<'dict, 'src, Unboxed, Box<Unboxed>> {
             ExprF::Int(i) => ExprF::Int(*i),
             ExprF::Nil => ExprF::Nil,
             ExprF::Unit => ExprF::Unit,
+            ExprF::Char(c) => ExprF::Char(*c),
             ExprF::Str(parts) => ExprF::Str(parts.iter().map(|p| p.borrow_clone()).collect()),
             ExprF::Var(v) => ExprF::Var(v.clone()),
             ExprF::List(va) => ExprF::List(va.iter().collect()),
