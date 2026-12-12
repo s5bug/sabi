@@ -116,7 +116,7 @@ static MATCHES_BY_FIRST_CHAR: LazyLock<HashMap<char, Vec<(&'static str, NumberTo
     });
 
 impl NumberToken {
-    pub fn lex<'src>(mut s: &'src str) -> Vec<Result<NumberToken, &'src str>> {
+    pub fn lex<'src>(s: &'src str) -> Vec<Result<NumberToken, &'src str>> {
         let mbfc = &*MATCHES_BY_FIRST_CHAR;
         let mut toks = Vec::new();
         let mut pos = 0;

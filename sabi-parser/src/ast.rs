@@ -4,7 +4,20 @@ use std::borrow::Cow;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sabi<'dict, 'src> {
-    pub defs: Vec<Def<'dict, 'src>>,
+    pub defs: Vec<TopLevel<'dict, 'src>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValDef<'dict, 'src> {
+    pub span: SimpleSpan,
+    pub pattern: Pattern<'src>,
+    pub body: SpannedExpr<'dict, 'src>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TopLevel<'dict, 'src> {
+    Def(Def<'dict, 'src>),
+    Val(ValDef<'dict, 'src>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

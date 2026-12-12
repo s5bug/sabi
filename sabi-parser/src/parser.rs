@@ -1,4 +1,4 @@
-use crate::ast::{Def, ExprF, Name, Pattern, Sabi, SpannedExpr, StrPart};
+use crate::ast::{Def, ExprF, Name, Pattern, Sabi, SpannedExpr, StrPart, TopLevel, ValDef};
 use crate::jmdict_flags::{FstEntry, SurfaceFlags};
 use bitflags::bitflags;
 use chumsky::pratt::*;
@@ -24,6 +24,8 @@ bitflags! {
         const CONNECTIVE = 1 << 3;
         // sequence of statements before ということ
         const BLOCK      = 1 << 4;
+        // こと in XをYすること
+        const KOTO       = 1 << 5;
 
         const FINAL = Self::NOMINAL.bits() | Self::FINITE.bits() | Self::BLOCK.bits();
     }
@@ -565,6 +567,12 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
 
     let param_list: BoxedParser<'src, 'b, Vec<Pattern>> = explicit_list(param_pattern).boxed();
 
+    let binding_lhs = choice((
+        cons_list.clone(),
+        variable_name.clone().map(Pattern::Var),
+        noun.clone().map(Pattern::Var),
+    ));
+
     let expr = {
         let mut expr = Recursive::declare();
         let mut single_expr = Recursive::declare();
@@ -675,12 +683,6 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
 
         let arg = choice((paren_expr.clone(), atom.clone()));
 
-        let binding_lhs = choice((
-            cons_list.clone(),
-            variable_name.clone().map(Pattern::Var),
-            noun.clone().map(Pattern::Var),
-        ));
-
         let lambda: BoxedParser<'src, 'b, _> = lambda_aru
             .clone()
             .ignore_then(param_list.clone())
@@ -757,8 +759,9 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
 
         let nullary_verb: BoxedParser<'src, 'b, _> = nullary_base_verb
             .then(verb_followup.clone().or_not())
-            .validate(|((base_form, base_expr), followup), e, emit| {
-                let form = if let Some(followup) = followup {
+            .then(defn_koto.clone().or_not())
+            .validate(|(((base_form, base_expr), followup), koto), e, emit| {
+                let before_koto_form = if let Some(followup) = followup {
                     if !base_form.intersects(ClauseForm::TE) {
                         // TODO make this error better
                         emit.emit(Rich::custom(e.span(), "-te form expected before followup"))
@@ -766,6 +769,26 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                     followup
                 } else {
                     base_form
+                };
+                let form = if koto.is_some() {
+                    // TODO improve this errorlet form = if koto.is_some() {
+                    //             if !verb_form.intersects(ClauseForm::FINITE) {
+                    //                 emit.emit(Rich::custom(e.span(), "expected finite verb before こと"));
+                    //             }
+                    //             ClauseForm::NOMINAL | ClauseForm::KOTO
+                    //         } else {
+                    //             verb_form
+                    //         }; message
+                    // TODO create helpers for common errors
+                    if !before_koto_form.intersects(ClauseForm::FINITE) {
+                        emit.emit(Rich::custom(
+                            e.span(),
+                            "expected dictionary-form verb before koto",
+                        ));
+                    }
+                    ClauseForm::NOMINAL | ClauseForm::KOTO
+                } else {
+                    before_koto_form
                 };
                 let expr = ExprF::Apply {
                     callee: Box::new(base_expr),
@@ -921,7 +944,22 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
         let verb_call = tok!(just("を"))
             .ignore_then(arg_list.clone().then_ignore(de.clone()).or_not())
             .then(verb)
-            .map(|(args, (verb_form, callee))| (verb_form, args.unwrap_or_default(), callee));
+            .then(defn_koto.clone().or_not())
+            .validate(|((args, (verb_form, callee)), koto), e, emit| {
+                let form = if koto.is_some() {
+                    // TODO improve this error
+                    if !verb_form.intersects(ClauseForm::FINITE) {
+                        emit.emit(Rich::custom(
+                            e.span(),
+                            "expected dictionary-form verb before koto",
+                        ));
+                    }
+                    ClauseForm::NOMINAL | ClauseForm::KOTO
+                } else {
+                    verb_form
+                };
+                (form, args.unwrap_or_default(), callee)
+            });
         let noun_call = tok!(just("の"))
             .ignore_then(arg_list.clone().then_ignore(tok!(just("での"))).or_not())
             .then(
@@ -931,27 +969,150 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                     .map_with(|expr, e| SpannedExpr::new(e.span(), expr)),
             )
             .map(|(args, callee)| (ClauseForm::NOMINAL, args.unwrap_or_default(), callee));
-        let apply_expr: BoxedParser<'src, 'b, _> = arg_list
-            .clone()
-            .then(tok!(just("の皆")).ignored().or_not())
+
+        // TODO BEGIN AI slop I don't understand yet
+        enum ApplyPostfix<'dict, 'src> {
+            Cons(SpannedExpr<'dict, 'src>),
+            Call {
+                broadcast: bool,
+                form: ClauseForm,
+                extra_args: Vec<(ClauseForm, SpannedExpr<'dict, 'src>)>,
+                callee: SpannedExpr<'dict, 'src>,
+            },
+        }
+
+        let call_suffix = tok!(just("の皆"))
+            .ignored()
+            .or_not()
             .then(choice((verb_call.clone(), noun_call.clone())))
-            .map_with(|((mut args, broadcast), (form, extra_args, callee)), e| {
-                let expr = if broadcast.is_some() {
-                    ExprF::Map {
-                        targets: args.into_iter().map(|(_, e)| e).collect(),
-                        callee: Box::new(callee),
-                        extra_args: extra_args.into_iter().map(|(_, e)| e).collect(),
+            .boxed();
+
+        let cons_tail = tok!(just('・'))
+            .ignore_then(choice((cons_expr.clone(), prefixed_arg.clone())))
+            .boxed();
+
+        let continue_to = tok!(list_to())
+            .ignore_then(list_item.clone())
+            .repeated()
+            .at_least(1)
+            .collect::<Vec<_>>();
+        let continue_comma = comma
+            .clone()
+            .ignore_then(list_item.clone())
+            .repeated()
+            .at_least(1)
+            .collect::<Vec<_>>()
+            .then(tok!(list_to()).ignore_then(list_item.clone()).or_not())
+            .map(|(mut xs, last)| {
+                if let Some(x) = last {
+                    xs.push(x);
+                }
+                xs
+            });
+        let list_cont: BoxedParser<'src, 'b, Vec<(ClauseForm, SpannedExpr<'dict, 'src>)>> =
+            choice((continue_to, continue_comma)).boxed();
+
+        let make_apply = |span,
+                          mut args: Vec<SpannedExpr<'dict, 'src>>,
+                          broadcast: bool,
+                          extra_args: Vec<(ClauseForm, SpannedExpr<'dict, 'src>)>,
+                          callee: SpannedExpr<'dict, 'src>| {
+            let extra = extra_args.into_iter().map(|(_, e)| e).collect();
+            let expr = if broadcast {
+                ExprF::Map {
+                    targets: args,
+                    callee: Box::new(callee),
+                    extra_args: extra,
+                }
+            } else {
+                args.extend(extra);
+                ExprF::Apply {
+                    callee: Box::new(callee),
+                    args,
+                }
+            };
+            SpannedExpr::new(span, expr)
+        };
+
+        let apply_expr: BoxedParser<'src, 'b, (ClauseForm, SpannedExpr<'dict, 'src>)> =
+            custom(move |inp| {
+                let start = inp.cursor();
+                let args: Vec<_> = inp
+                    .parse(arg_list.clone())?
+                    .into_iter()
+                    .map(|(_, e)| e)
+                    .collect();
+                let (broadcast, (mut form, extra_args, callee)) = inp.parse(call_suffix.clone())?;
+                let mut acc = make_apply(
+                    inp.span_since(&start),
+                    args,
+                    broadcast.is_some(),
+                    extra_args,
+                    callee,
+                );
+
+                while form.intersects(ClauseForm::NOMINAL) {
+                    let cp = inp.save();
+                    if let Ok((_, rhs)) = inp.parse(cons_tail.clone()) {
+                        acc = SpannedExpr::new(
+                            inp.span_since(&start),
+                            ExprF::Cons(Box::new(acc), Box::new(rhs)),
+                        );
+                        form = ClauseForm::NOMINAL;
+                        continue;
                     }
-                } else {
-                    args.extend(extra_args);
-                    ExprF::Apply {
-                        callee: Box::new(callee),
-                        args: args.into_iter().map(|(_, e)| e).collect(),
+                    inp.rewind(cp);
+
+                    let cp = inp.save();
+                    if let Ok(rest) = inp.parse(list_cont.clone()) {
+                        let mut items = vec![acc];
+                        items.extend(rest.into_iter().map(|(_, e)| e));
+
+                        let cp_call = inp.save();
+                        if let Ok((broadcast, (next_form, extra_args, callee))) =
+                            inp.parse(call_suffix.clone())
+                        {
+                            acc = make_apply(
+                                inp.span_since(&start),
+                                items,
+                                broadcast.is_some(),
+                                extra_args,
+                                callee,
+                            );
+                            form = next_form;
+                            continue;
+                        }
+                        inp.rewind(cp_call);
+
+                        acc = SpannedExpr::new(inp.span_since(&start), ExprF::List(items));
+                        form = ClauseForm::NOMINAL;
+                        break;
                     }
-                };
-                (form, SpannedExpr::new(e.span(), expr))
+                    inp.rewind(cp);
+
+                    let cp = inp.save();
+                    if let Ok((broadcast, (next_form, extra_args, callee))) =
+                        inp.parse(call_suffix.clone())
+                    {
+                        acc = make_apply(
+                            inp.span_since(&start),
+                            vec![acc],
+                            broadcast.is_some(),
+                            extra_args,
+                            callee,
+                        );
+                        form = next_form;
+                        continue;
+                    }
+                    inp.rewind(cp);
+
+                    break;
+                }
+
+                Ok((form, acc))
             })
             .boxed();
+        // END AI slop I don't understand yet
 
         let condition: BoxedParser<'src, 'b, (ClauseForm, SpannedExpr<'dict, 'src>)> = choice((
             compare_expr.clone(),
@@ -1226,6 +1387,7 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
      *   は is for let/ins
      */
     let defn_body = expr
+        .clone()
         .then(
             tok!(just('の'))
                 .ignored()
@@ -1236,9 +1398,11 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
         .validate(|((form, exp), nokoto), e, emit| {
             // TODO improve this message
             match nokoto {
-                None if form.intersects(ClauseForm::BLOCK) => {}
+                None if form.intersects(ClauseForm::BLOCK | ClauseForm::KOTO) => {}
                 Some(None) if form.intersects(ClauseForm::FINITE) => {}
-                Some(Some(())) if form.intersects(ClauseForm::NOMINAL) => {}
+                Some(Some(()))
+                    if form.intersects(ClauseForm::NOMINAL)
+                        && !form.intersects(ClauseForm::KOTO) => {}
                 _ => emit.emit(Rich::custom(e.span(), "mismatched defn ender")),
             }
             exp
@@ -1255,8 +1419,8 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
                 .or_not(),
         )
         .then(defn_body)
-        .then_ignore(copula_final)
-        .then_ignore(end_of_declaration)
+        .then_ignore(copula_final.clone())
+        .then_ignore(end_of_declaration.clone())
         .map_with(|((name, params), body), e| Def {
             span: e.span(),
             name,
@@ -1264,10 +1428,31 @@ pub fn sabi_parser<'dict: 'src, 'src: 'b, 'b>(
             body,
         });
 
+    let val_def = binding_lhs
+        .clone()
+        .then_ignore(ha.clone())
+        .then_ignore(comma.clone().or_not())
+        .then(validate_form(
+            expr.clone(),
+            |(c, _)| *c,
+            ClauseForm::NOMINAL | ClauseForm::BLOCK,
+        ))
+        .then_ignore(copula_final.clone())
+        .then_ignore(end_of_declaration.clone())
+        .map_with(|(pattern, (_, body)), e| ValDef {
+            span: e.span(),
+            pattern,
+            body,
+        });
+
     let program = trivia
         .clone()
-        .ignore_then(defn.repeated().collect::<Vec<_>>())
-        .map(|v| Sabi { defs: v });
+        .ignore_then(
+            choice((defn.map(TopLevel::Def), val_def.map(TopLevel::Val)))
+                .repeated()
+                .collect::<Vec<_>>(),
+        )
+        .map(|defs| Sabi { defs });
 
     program.boxed()
 }

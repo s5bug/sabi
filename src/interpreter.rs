@@ -1,4 +1,4 @@
-use sabi_parser::ast::{ExprF, Name, Pattern, Sabi, SpannedExpr, StrPart};
+use sabi_parser::ast::{ExprF, Name, Pattern, Sabi, SpannedExpr, StrPart, TopLevel};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -14,18 +14,22 @@ pub enum Builtin {
     Divide,
 
     Equal,
+    Greater,
+    Lesser,
 
     Show,
     Print,
 }
 
 impl Builtin {
-    const ALL: [Builtin; 7] = [
+    const ALL: [Builtin; 9] = [
         Builtin::Add,
         Builtin::Subtract,
         Builtin::Multiply,
         Builtin::Divide,
         Builtin::Equal,
+        Builtin::Greater,
+        Builtin::Lesser,
         Builtin::Show,
         Builtin::Print,
     ];
@@ -40,6 +44,8 @@ impl Builtin {
             (Builtin::Multiply, [Value::Int(x), Value::Int(y)]) => Value::Int(x * y),
             (Builtin::Divide, [Value::Int(x), Value::Int(y)]) => Value::Int(x / y),
             (Builtin::Equal, [x, y]) => Value::Bool(x == y),
+            (Builtin::Greater, [Value::Int(x), Value::Int(y)]) => Value::Bool(x > y),
+            (Builtin::Lesser, [Value::Int(x), Value::Int(y)]) => Value::Bool(x < y),
             (Builtin::Show, [v]) => {
                 println!("{}", v.show());
                 Value::Unit
@@ -71,6 +77,8 @@ impl Builtin {
             Builtin::Multiply => "掛ける",
             Builtin::Divide => "割る",
             Builtin::Equal => "等しい",
+            Builtin::Greater => "多い",
+            Builtin::Lesser => "少ない",
             Builtin::Show => "表示",
             Builtin::Print => "出力",
         }
@@ -260,23 +268,46 @@ pub fn run<'ast, 'dict, 'src>(sabi: &'ast Sabi<'dict, 'src>) -> Result<(), Runti
         env.insert_param(&Pattern::Var(b.name()), Value::Builtin(b))?;
     }
 
+    // read stdin entirely to 全入力
+    let all_in = std::io::read_to_string(std::io::stdin()).expect("able to eat stdin");
+    let all_in_chars = all_in.chars().map(Value::Char).collect();
+    env.insert_param(&Pattern::Var("全入力"), Value::List(all_in_chars))?;
+
     // fill the env with root defns, grab 本
     let mut main: Option<&'ast SpannedExpr<'dict, 'src>> = None;
     for defn in &sabi.defs {
-        env.insert_lazy_param(&Pattern::Var(defn.name))?;
-        if defn.name == "本" {
-            main = Some(&defn.body);
+        match defn {
+            TopLevel::Def(defn) => {
+                env.insert_lazy_param(&Pattern::Var(defn.name))?;
+                // TODO error when main is a val and not a def
+                if defn.name == "本" {
+                    main = Some(&defn.body);
+                }
+            }
+            TopLevel::Val(val) => {
+                env.insert_lazy_param(&val.pattern)?;
+            }
         }
     }
     for defn in &sabi.defs {
-        env.init_lazy_param(
-            &Pattern::Var(defn.name),
-            Value::Closure {
-                env: env.clone(),
-                params: &defn.params,
-                body: &defn.body,
-            },
-        )?;
+        if let TopLevel::Def(defn) = defn {
+            env.init_lazy_param(
+                &Pattern::Var(defn.name),
+                Value::Closure {
+                    env: env.clone(),
+                    params: &defn.params,
+                    body: &defn.body,
+                },
+            )?;
+        }
+    }
+
+    // populate root vals
+    for defn in &sabi.defs {
+        if let TopLevel::Val(val) = defn {
+            let value = interpret(&val.body, &env)?;
+            env.init_lazy_param(&val.pattern, value)?;
+        }
     }
 
     // execute 本
@@ -290,168 +321,175 @@ pub fn run<'ast, 'dict, 'src>(sabi: &'ast Sabi<'dict, 'src>) -> Result<(), Runti
 }
 
 pub fn interpret<'dict, 'src, 'ast, 'env>(
-    ex: &'ast SpannedExpr<'dict, 'src>,
+    mut ex: &'ast SpannedExpr<'dict, 'src>,
     env: &'env Env<'dict, 'src, 'ast>,
 ) -> Result<Value<'dict, 'src, 'ast>, RuntimeError> {
-    match &ex.node {
-        ExprF::Int(i) => Ok(Value::Int(*i)),
-        ExprF::Nil => Ok(Value::List(imbl::Vector::new())),
-        ExprF::Unit => Ok(Value::Unit),
-        ExprF::Char(c) => Ok(Value::Char(*c)),
-        ExprF::Str(parts) => {
-            let mut buf = String::new();
-            for part in parts {
-                match part {
-                    StrPart::Literal(l) => buf.push_str(&l),
-                    StrPart::Interpolation(exp) => {
-                        let subvalue = interpret(&exp, env)?;
-                        buf.push_str(&subvalue.show());
-                    }
-                }
-            }
-            let to_imp = buf.chars().map(Value::Char).collect();
-            Ok(Value::List(to_imp))
-        }
-        ExprF::Var(name) => {
-            match name {
-                Name::Exact(e) => env.get_value_now(e),
-                Name::Candidates(cl) => {
-                    let all_candidates_unless_uninit: Result<Vec<_>, _> = cl
-                        .iter()
-                        .filter_map(|k| env.get_ambiguous_value_now(k))
-                        .collect();
-                    let all_candidates = all_candidates_unless_uninit?;
-                    // TODO Candidates should probably preserve the original name and span for error reporting
-                    if all_candidates.len() < 1 {
-                        Err(RuntimeError::UnboundVariables(
-                            cl.into_iter().copied().map(String::from).collect(),
-                        ))
-                    } else if all_candidates.len() > 1 {
-                        Err(RuntimeError::AmbiguousVariables(
-                            cl.into_iter().copied().map(String::from).collect(),
-                        ))
-                    } else {
-                        Ok(all_candidates[0].clone())
-                    }
-                }
-            }
-        }
-        ExprF::List(exprs) => {
-            let try_interpret_exprs: Result<imbl::Vector<_>, _> =
-                exprs.into_iter().map(|ex| interpret(&ex, &env)).collect();
-            Ok(Value::List(try_interpret_exprs?))
-        }
-        ExprF::Range {
-            lower,
-            upper,
-            inclusive,
-        } => {
-            let lower_v = lower
-                .as_deref()
-                .map(|b| interpret(b, &env))
-                .transpose()?
-                .unwrap_or(Value::Int(0));
-            let upper_v = interpret(upper.as_ref(), &env)?;
-            let range = match (lower_v, upper_v, inclusive) {
-                (Value::Int(l), Value::Int(u), false) => {
-                    imbl::Vector::from_iter((l..u).map(Value::Int))
-                }
-                (Value::Int(l), Value::Int(u), true) => {
-                    imbl::Vector::from_iter((l..=u).map(Value::Int))
-                }
-                _ => Err(RuntimeError::TypeMismatch)?,
-            };
-            Ok(Value::List(range))
-        }
-        ExprF::Cons(h, t) => {
-            let eval_h = interpret(h.as_ref(), &env)?;
-            let eval_t = interpret(t.as_ref(), &env)?;
-            if let Value::List(v) = eval_t {
-                let mut result = v.clone();
-                result.push_front(eval_h);
-                Ok(Value::List(result))
-            } else {
-                Err(RuntimeError::TypeMismatch)
-            }
-        }
-        ExprF::Lambda { params, body } => {
-            let clos = Value::Closure {
-                env: env.clone(),
-                params,
-                body: body.as_ref(),
-            };
-            Ok(clos)
-        }
-        ExprF::Apply { callee, args } => {
-            let eval_f = interpret(callee.as_ref(), &env)?;
-            let try_eval_args: Result<Vec<Value>, _> =
-                args.into_iter().map(|e| interpret(&e, &env)).collect();
-            let eval_args = try_eval_args?;
+    let mut env = env.clone();
 
-            match eval_f {
-                Value::Closure {
-                    mut env,
+    loop {
+        match &ex.node {
+            ExprF::Int(i) => return Ok(Value::Int(*i)),
+            ExprF::Nil => return Ok(Value::List(imbl::Vector::new())),
+            ExprF::Unit => return Ok(Value::Unit),
+            ExprF::Char(c) => return Ok(Value::Char(*c)),
+            ExprF::Str(parts) => {
+                let mut buf = String::new();
+                for part in parts {
+                    match part {
+                        StrPart::Literal(l) => buf.push_str(&l),
+                        StrPart::Interpolation(exp) => {
+                            let subvalue = interpret(&exp, &env)?;
+                            buf.push_str(&subvalue.show());
+                        }
+                    }
+                }
+                let to_imp = buf.chars().map(Value::Char).collect();
+                return Ok(Value::List(to_imp));
+            }
+            ExprF::Var(name) => {
+                return match name {
+                    Name::Exact(e) => env.get_value_now(e),
+                    Name::Candidates(cl) => {
+                        let all_candidates_unless_uninit: Result<Vec<_>, _> = cl
+                            .iter()
+                            .filter_map(|k| env.get_ambiguous_value_now(k))
+                            .collect();
+                        let all_candidates = all_candidates_unless_uninit?;
+                        // TODO Candidates should probably preserve the original name and span for error reporting
+                        if all_candidates.len() < 1 {
+                            Err(RuntimeError::UnboundVariables(
+                                cl.into_iter().copied().map(String::from).collect(),
+                            ))
+                        } else if all_candidates.len() > 1 {
+                            Err(RuntimeError::AmbiguousVariables(
+                                cl.into_iter().copied().map(String::from).collect(),
+                            ))
+                        } else {
+                            Ok(all_candidates[0].clone())
+                        }
+                    }
+                };
+            }
+            ExprF::List(exprs) => {
+                let try_interpret_exprs: Result<imbl::Vector<_>, _> =
+                    exprs.into_iter().map(|ex| interpret(&ex, &env)).collect();
+                return Ok(Value::List(try_interpret_exprs?));
+            }
+            ExprF::Range {
+                lower,
+                upper,
+                inclusive,
+            } => {
+                let lower_v = lower
+                    .as_deref()
+                    .map(|b| interpret(b, &env))
+                    .transpose()?
+                    .unwrap_or(Value::Int(0));
+                let upper_v = interpret(upper.as_ref(), &env)?;
+                let range = match (lower_v, upper_v, inclusive) {
+                    (Value::Int(l), Value::Int(u), false) => {
+                        imbl::Vector::from_iter((l..u).map(Value::Int))
+                    }
+                    (Value::Int(l), Value::Int(u), true) => {
+                        imbl::Vector::from_iter((l..=u).map(Value::Int))
+                    }
+                    _ => Err(RuntimeError::TypeMismatch)?,
+                };
+                return Ok(Value::List(range));
+            }
+            ExprF::Cons(h, t) => {
+                let eval_h = interpret(h.as_ref(), &env)?;
+                let eval_t = interpret(t.as_ref(), &env)?;
+                return if let Value::List(v) = eval_t {
+                    let mut result = v.clone();
+                    result.push_front(eval_h);
+                    Ok(Value::List(result))
+                } else {
+                    Err(RuntimeError::TypeMismatch)
+                };
+            }
+            ExprF::Lambda { params, body } => {
+                let clos = Value::Closure {
+                    env: env.clone(),
                     params,
-                    body,
-                } => {
-                    if eval_args.len() != params.len() {
-                        Err(RuntimeError::ArityMismatch)?
-                    };
+                    body: body.as_ref(),
+                };
+                return Ok(clos);
+            }
+            ExprF::Apply { callee, args } => {
+                let eval_f = interpret(callee.as_ref(), &env)?;
+                let try_eval_args: Result<Vec<Value>, _> =
+                    args.into_iter().map(|e| interpret(&e, &env)).collect();
+                let eval_args = try_eval_args?;
 
-                    for (param, arg) in params.into_iter().zip(eval_args.into_iter()) {
-                        env.insert_param(param, arg)?;
-                    }
+                match eval_f {
+                    Value::Closure {
+                        env: mut new_env,
+                        params,
+                        body,
+                    } => {
+                        if eval_args.len() != params.len() {
+                            Err(RuntimeError::ArityMismatch)?
+                        };
 
-                    interpret(&body, &env)
-                }
-                Value::Builtin(b) => Ok(b.run(eval_args)),
-                _ => Err(RuntimeError::TypeMismatch),
-            }
-        }
-        ExprF::Map {
-            targets,
-            callee,
-            extra_args,
-        } => {
-            todo!()
-        }
-        ExprF::If {
-            condition,
-            if_true,
-            if_false,
-        } => {
-            let eval_cond = interpret(condition.as_ref(), &env)?;
-            match eval_cond {
-                Value::Bool(x) => {
-                    if x {
-                        interpret(if_true.as_ref(), &env)
-                    } else {
-                        interpret(if_false.as_ref(), &env)
+                        ex = body;
+                        env = new_env.clone();
+
+                        for (param, arg) in params.into_iter().zip(eval_args.into_iter()) {
+                            env.insert_param(param, arg)?;
+                        }
                     }
+                    Value::Builtin(b) => return Ok(b.run(eval_args)),
+                    _ => return Err(RuntimeError::TypeMismatch),
                 }
-                _ => Err(RuntimeError::TypeMismatch),
             }
-        }
-        ExprF::Let { pattern, rhs, body } => {
-            let eval_rhs = interpret(rhs.as_ref(), &env)?;
-            let mut new_env = env.clone();
-            new_env.insert_param(pattern, eval_rhs)?;
-            interpret(body.as_ref(), &new_env)
-        }
-        ExprF::LetRec { bindings, body } => {
-            let mut new_env = env.clone();
-            for (binding_pat, _) in bindings.iter() {
-                new_env.insert_lazy_param(binding_pat)?;
+            ExprF::Map {
+                targets,
+                callee,
+                extra_args,
+            } => {
+                todo!()
             }
-            for (binding_pat, expr) in bindings.iter() {
-                let bind_val = interpret(expr, &new_env)?;
-                new_env.init_lazy_param(binding_pat, bind_val)?;
+            ExprF::If {
+                condition,
+                if_true,
+                if_false,
+            } => {
+                let eval_cond = interpret(condition.as_ref(), &env)?;
+                match eval_cond {
+                    Value::Bool(x) => {
+                        if x {
+                            ex = if_true
+                        } else {
+                            ex = if_false
+                        }
+                    }
+                    _ => return Err(RuntimeError::TypeMismatch),
+                }
             }
-            interpret(body.as_ref(), &new_env)
-        }
-        ExprF::Sequence(a, b) => {
-            interpret(a.deref(), &env)?;
-            interpret(b.deref(), &env)
+            ExprF::Let { pattern, rhs, body } => {
+                let eval_rhs = interpret(rhs.as_ref(), &env)?;
+                let mut new_env = env.clone();
+                new_env.insert_param(pattern, eval_rhs)?;
+                ex = body;
+                env = new_env;
+            }
+            ExprF::LetRec { bindings, body } => {
+                let mut new_env = env.clone();
+                for (binding_pat, _) in bindings.iter() {
+                    new_env.insert_lazy_param(binding_pat)?;
+                }
+                for (binding_pat, expr) in bindings.iter() {
+                    let bind_val = interpret(expr, &new_env)?;
+                    new_env.init_lazy_param(binding_pat, bind_val)?;
+                }
+                ex = body;
+                env = new_env;
+            }
+            ExprF::Sequence(a, b) => {
+                interpret(a.deref(), &env)?;
+                ex = b;
+            }
         }
     }
 }
